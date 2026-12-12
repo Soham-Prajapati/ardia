@@ -87,6 +87,47 @@ fn installing(state: &UpdaterState, pending: Option<&PendingUpdate>) -> bool {
     pending.is_some() && !state.can_check && state.session_in_progress && !checking
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Waiting<'a> {
+    Installing(&'a PendingUpdate),
+    Downloaded(&'a PendingUpdate),
+    Offered(&'a PendingUpdate),
+}
+
+fn waiting<'a>(state: &UpdaterState, pending: Option<&'a PendingUpdate>) -> Option<Waiting<'a>> {
+    let switching = matches!(
+        state.switch_check.as_ref().map(|check| check.phase),
+        Some(
+            SwitchPhase::Waiting
+                | SwitchPhase::Checking
+                | SwitchPhase::Downloading
+                | SwitchPhase::Installing
+                | SwitchPhase::Ready
+        )
+    );
+    let pending = pending.filter(|_| !switching)?;
+    Some(if installing(state, Some(pending)) {
+        Waiting::Installing(pending)
+    } else if pending.downloaded {
+        Waiting::Downloaded(pending)
+    } else {
+        Waiting::Offered(pending)
+    })
+}
+
+fn waiting_line(waiting: Waiting<'_>, app: &str) -> String {
+    match waiting {
+        Waiting::Installing(pending) => format!("Installing {app} {}…", pending.version),
+        Waiting::Downloaded(pending) => {
+            format!(
+                "{app} {} is ready. Restart to finish updating.",
+                pending.version
+            )
+        }
+        Waiting::Offered(pending) => format!("{app} {} is available.", pending.version),
+    }
+}
+
 pub fn check_now(state: Option<&UpdaterState>, pending: Option<&PendingUpdate>) -> CheckNow {
     let idle = CheckNow {
         title: "Check Now",
@@ -105,6 +146,7 @@ pub fn check_now(state: Option<&UpdaterState>, pending: Option<&PendingUpdate>) 
             _ => idle,
         };
     };
+    let waiting = waiting(state, pending);
     match state.switch_check.as_ref().map(|check| check.phase) {
         Some(SwitchPhase::Ready) => CheckNow {
             title: "Restart to Update",
@@ -122,19 +164,19 @@ pub fn check_now(state: Option<&UpdaterState>, pending: Option<&PendingUpdate>) 
             checking: true,
             ..idle
         },
-        _ if installing(state, pending) => CheckNow {
+        _ if matches!(waiting, Some(Waiting::Installing(_))) => CheckNow {
             title: "Updating…",
             checking: true,
             disabled: false,
             pressable: false,
             installs: false,
         },
-        _ if pending.is_some_and(|pending| pending.downloaded) => CheckNow {
+        _ if matches!(waiting, Some(Waiting::Downloaded(_))) => CheckNow {
             title: "Restart to Update",
             installs: true,
             ..idle
         },
-        _ if pending.is_some() => CheckNow {
+        _ if matches!(waiting, Some(Waiting::Offered(_))) => CheckNow {
             title: "Update Now",
             installs: true,
             ..idle
@@ -205,10 +247,16 @@ pub fn last_check_line(last_check_ms: Option<f64>) -> String {
     )
 }
 
-pub fn status_line(state: Option<&UpdaterState>) -> Option<String> {
+pub fn status_line(
+    state: Option<&UpdaterState>,
+    pending: Option<&PendingUpdate>,
+) -> Option<String> {
     let state = state.filter(|state| state.configured)?;
     Some(
-        switch_check_line(Some(state), APP).unwrap_or_else(|| last_check_line(state.last_check_ms)),
+        waiting(state, pending)
+            .map(|waiting| waiting_line(waiting, APP))
+            .or_else(|| switch_check_line(Some(state), APP))
+            .unwrap_or_else(|| last_check_line(state.last_check_ms)),
     )
 }
 
@@ -302,8 +350,15 @@ pub fn check_now_control(view: &SettingsWindowView) -> Option<AnyElement> {
     )
 }
 
+pub fn status_text(view: &SettingsWindowView) -> Option<String> {
+    status_line(
+        view.host.updater().as_ref(),
+        view.host.pending_update().as_ref(),
+    )
+}
+
 pub fn status_element(view: &SettingsWindowView) -> Option<AnyElement> {
-    let line = status_line(view.host.updater().as_ref())?;
+    let line = status_text(view)?;
     Some(
         div()
             .mt(px(2.))
@@ -613,17 +668,141 @@ mod tests {
         assert!(channel_choice(None).disabled);
     }
 
+    fn waiting_update(downloaded: bool) -> PendingUpdate {
+        PendingUpdate {
+            version: "0.4.0".into(),
+            downloaded,
+        }
+    }
+
+    #[test]
+    fn the_status_line_names_a_waiting_update() {
+        let last_checked = UpdaterState {
+            last_check_ms: Some(1_700_000_000_000.0),
+            ..state()
+        };
+        let failed = UpdaterState {
+            switch_check: with_phase(SwitchPhase::Failed, None).switch_check,
+            ..last_checked.clone()
+        };
+        let ready = "Ardia 0.4.0 is ready. Restart to finish updating.";
+        let line = |state: &UpdaterState, pending: Option<&PendingUpdate>| {
+            status_line(Some(state), pending)
+        };
+        assert_eq!(
+            line(&failed, Some(&waiting_update(true))).as_deref(),
+            Some(ready)
+        );
+        assert_eq!(
+            line(&last_checked, Some(&waiting_update(true))).as_deref(),
+            Some(ready)
+        );
+        assert_eq!(
+            line(&last_checked, Some(&waiting_update(false))).as_deref(),
+            Some("Ardia 0.4.0 is available.")
+        );
+        let found = with_phase(SwitchPhase::Found, Some("0.4.0"));
+        assert_eq!(
+            line(&found, Some(&waiting_update(false))).as_deref(),
+            Some("Ardia 0.4.0 is available.")
+        );
+        let installing = UpdaterState {
+            can_check: false,
+            session_in_progress: true,
+            ..failed.clone()
+        };
+        assert_eq!(
+            line(&installing, Some(&waiting_update(true))).as_deref(),
+            Some("Installing Ardia 0.4.0…")
+        );
+        assert_eq!(
+            line(&failed, None).as_deref(),
+            Some("Couldn't check Stable. Try Check Now.")
+        );
+        assert!(line(&last_checked, None).is_some_and(|line| line.starts_with("Last checked ")));
+    }
+
+    #[test]
+    fn a_switch_in_progress_keeps_the_line_while_an_update_waits() {
+        let pending = waiting_update(true);
+        for (phase, line) in [
+            (
+                SwitchPhase::Waiting,
+                "Checking Stable once the current update finishes…",
+            ),
+            (SwitchPhase::Checking, "Checking Stable…"),
+            (SwitchPhase::Downloading, "Downloading the update…"),
+            (SwitchPhase::Installing, "Installing the update…"),
+            (SwitchPhase::Ready, "Restart to finish updating."),
+        ] {
+            assert_eq!(
+                status_line(Some(&with_phase(phase, None)), Some(&pending)).as_deref(),
+                Some(line)
+            );
+        }
+    }
+
+    #[test]
+    fn the_line_never_contradicts_the_button_beside_it() {
+        let phases = [
+            None,
+            Some(SwitchPhase::Waiting),
+            Some(SwitchPhase::Checking),
+            Some(SwitchPhase::Found),
+            Some(SwitchPhase::UpToDate),
+            Some(SwitchPhase::NewerThanLatest),
+            Some(SwitchPhase::Failed),
+            Some(SwitchPhase::Downloading),
+            Some(SwitchPhase::Installing),
+            Some(SwitchPhase::Ready),
+        ];
+        let (available, downloaded) = (waiting_update(false), waiting_update(true));
+        for phase in phases {
+            for (can_check, session_in_progress) in [(true, false), (false, true), (false, false)] {
+                for pending in [None, Some(&available), Some(&downloaded)] {
+                    let state = UpdaterState {
+                        can_check,
+                        session_in_progress,
+                        last_check_ms: Some(1_700_000_000_000.0),
+                        switch_check: phase
+                            .and_then(|phase| with_phase(phase, Some("0.4.0")).switch_check),
+                        ..state()
+                    };
+                    let button = check_now(Some(&state), pending);
+                    let line = status_line(Some(&state), pending).expect("a configured updater");
+                    let case = format!("{phase:?} {can_check} {session_in_progress} {pending:?}");
+                    if waiting(&state, pending).is_some() {
+                        assert!(button.installs || button.title == "Updating…", "{case}");
+                    }
+                    if matches!(waiting(&state, pending), Some(Waiting::Installing(_))) {
+                        assert!(line.starts_with("Installing "), "{case}: {line}");
+                    }
+                    if button.installs {
+                        let pending = pending.expect("an install button needs an update");
+                        assert!(line.contains(&pending.version), "{case}: {line}");
+                        assert!(!line.contains("Couldn't check"), "{case}: {line}");
+                        assert!(!line.starts_with("Last checked"), "{case}: {line}");
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn status_shows_only_when_updates_are_set_up() {
         assert_eq!(
-            status_line(Some(&state())).as_deref(),
+            status_line(Some(&state()), None).as_deref(),
             Some("Not checked yet.")
         );
         let unset = UpdaterState {
             configured: false,
             ..state()
         };
-        assert_eq!(status_line(Some(&unset)), None);
+        let downloaded = PendingUpdate {
+            version: "0.4.0".into(),
+            downloaded: true,
+        };
+        assert_eq!(status_line(Some(&unset), Some(&downloaded)), None);
         assert!(last_check_line(Some(1_700_000_000_000.0)).starts_with("Last checked "));
         assert!(busy(Some(&with_phase(SwitchPhase::Checking, None))));
         assert!(!busy(Some(&state())));

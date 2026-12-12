@@ -6,7 +6,8 @@ use gpui::{Modifiers, SharedString, TestAppContext, VisualTestContext, WindowHan
 
 use super::support::{click_selector as click, send_settings_command as send, shown};
 use crate::host::{
-    OfficialPlugin, OfficialPluginState, PluginCommand, PluginDetail, UpdateChannel, UpdaterState,
+    OfficialPlugin, OfficialPluginState, PendingUpdate, PluginCommand, PluginDetail, SwitchPhase,
+    UpdateChannel, UpdaterReport, UpdaterState,
 };
 use crate::mock::{HostCall, MockUiHost};
 use crate::msg::Msg;
@@ -316,6 +317,65 @@ fn check_now_turns_into_the_update_button_while_an_update_waits(cx: &mut TestApp
     );
     host.set_pending_update(None);
     assert!(shown(cx, handle.into(), "updates-check-now:check"));
+}
+
+fn status_of(cx: &mut TestAppContext, handle: WindowHandle<SettingsWindowView>) -> Option<String> {
+    handle
+        .read_with(cx, |view, _| crate::settings::updates::status_text(view))
+        .expect("open")
+}
+
+#[gpui::test]
+fn the_status_line_names_the_update_the_button_installs(cx: &mut TestAppContext) {
+    let report = |phase| UpdaterReport {
+        phase,
+        channel: UpdateChannel::Nightly,
+        version: None,
+    };
+    let checked = UpdaterState {
+        last_check_ms: Some(1_700_000_000_000.0),
+        ..updater(true)
+    };
+    let host = MockUiHost::fresh();
+    host.set_updater(Some(UpdaterState {
+        switch_check: Some(report(SwitchPhase::Failed)),
+        ..checked.clone()
+    }));
+    host.set_pending_update(Some(PendingUpdate {
+        version: "0.3.0 Nightly 3".into(),
+        downloaded: true,
+    }));
+    let handle = settings(cx, host.clone());
+    assert!(shown(cx, handle.into(), "updates-check-now:install"));
+    assert_eq!(
+        status_of(cx, handle).as_deref(),
+        Some("Ardia 0.3.0 Nightly 3 is ready. Restart to finish updating.")
+    );
+    host.set_updater(Some(checked.clone()));
+    assert_eq!(
+        status_of(cx, handle).as_deref(),
+        Some("Ardia 0.3.0 Nightly 3 is ready. Restart to finish updating.")
+    );
+    host.set_pending_update(Some(PendingUpdate {
+        version: "0.3.0 Nightly 3".into(),
+        downloaded: false,
+    }));
+    assert!(shown(cx, handle.into(), "updates-check-now:install"));
+    assert_eq!(
+        status_of(cx, handle).as_deref(),
+        Some("Ardia 0.3.0 Nightly 3 is available.")
+    );
+    host.set_pending_update(None);
+    assert!(shown(cx, handle.into(), "updates-check-now:check"));
+    assert!(status_of(cx, handle).is_some_and(|line| line.starts_with("Last checked ")));
+    host.set_updater(Some(UpdaterState {
+        switch_check: Some(report(SwitchPhase::Failed)),
+        ..checked
+    }));
+    assert_eq!(
+        status_of(cx, handle).as_deref(),
+        Some("Couldn't check Nightly. Try Check Now.")
+    );
 }
 
 fn click_segment(
