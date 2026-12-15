@@ -456,6 +456,10 @@ pub fn main() {
             "arc-scrolled-hidden-field",
             sidebar::shoot_a_scrolled_arc_sidebar_with_its_field_hidden,
         ),
+        (
+            "sidebar-field-path",
+            sidebar::shoot_the_sidebar_field_revealing_a_path,
+        ),
         ("sidebar-media-card", sidebar::shoot_the_sidebar_media_card),
         (
             "media-pill",
@@ -477,6 +481,14 @@ pub fn main() {
         (
             "adaptive-dark-settings",
             site_controls::shoot_adaptive_dark_mode_in_appearance_settings,
+        ),
+        (
+            "address-bar-pencil-site-controls",
+            site_controls::shoot_the_address_bar_pencil_in_site_controls,
+        ),
+        (
+            "address-bar-action-settings",
+            site_controls::shoot_the_address_bar_action_row_in_appearance_settings,
         ),
         (
             "extension-popup",
@@ -501,6 +513,10 @@ pub fn main() {
         (
             "classic-strip-peek",
             edge_reveal::film_the_classic_strip_peeking_from_the_top_edge,
+        ),
+        (
+            "middle-click-autoscroll-settings",
+            settings::shoot_middle_click_autoscroll_in_settings,
         ),
     ];
     if let Ok(only) = std::env::var("ARDIA_SHOT_ONLY") {

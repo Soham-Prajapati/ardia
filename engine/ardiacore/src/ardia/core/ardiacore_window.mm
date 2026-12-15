@@ -68,6 +68,7 @@
   if ((self = [super init])) {
     _host = std::make_unique<ardiacore::WindowHost>(self,
                                                  gfx::ScreenRectFromNSRect(rect));
+    _host->ns_window().restorable = NO;
   }
   return self;
 }
@@ -115,6 +116,7 @@
                                   : WindowOpenDisposition::kNewBackgroundTab;
   params.window_action = NavigateParams::WindowAction::kNoAction;
   auto pending = _host->ScopedPendingOpen({params.disposition, nullptr});
+  auto allow_internal = _host->ScopedAllowInternalNavigate();
   Navigate(&params);
   content::WebContents* contents = params.navigated_or_inserted_contents;
   if (!contents) {

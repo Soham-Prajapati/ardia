@@ -384,16 +384,12 @@ fn frame_blocker(view: &SettingsWindowView) -> Option<&ContentBlockerView> {
 }
 
 pub fn retry_row(view: &SettingsWindowView) -> AnyElement {
-    let p = view.look.p;
-    row("blocker-retry", &p)
+    let msg = cmd(format!("{COMMAND}blocker:retry"));
+    let retry = button(view, "blocker-retry-button".into(), "Try Again", msg);
+    row("blocker-retry", &view.look.p)
         .title_line("uBlock Origin isn't answering")
         .description("Its settings show here once it responds. Pages keep the blocking they had.")
-        .child(button(
-            view,
-            "blocker-retry-button".into(),
-            "Try Again",
-            cmd(format!("{COMMAND}blocker:retry")),
-        ))
+        .child(tagged("blocker-retry-button".into(), retry))
         .into_any_element()
 }
 
@@ -1107,22 +1103,21 @@ pub fn anonymous_avatar(install_id: &str, size: f32) -> AnyElement {
     };
     let angle = identity.angle as f32;
     let (start, end) = arc_base_stops(angle);
+    let overlay = linear_gradient(
+        angle + 45.0,
+        linear_color_stop(third.opacity(0.0), 0.0),
+        linear_color_stop(*third, 1.0),
+    );
     div()
         .flex_none()
         .size(px(size))
         .rounded_full()
-        .overflow_hidden()
-        .relative()
         .bg(linear_gradient(
             angle,
             linear_color_stop(*first, start),
             linear_color_stop(*second, end),
         ))
-        .child(div().absolute().inset_0().bg(linear_gradient(
-            angle + 45.0,
-            linear_color_stop(third.opacity(0.0), 0.0),
-            linear_color_stop(*third, 1.0),
-        )))
+        .child(div().size_full().rounded_full().bg(overlay))
         .into_any_element()
 }
 
@@ -1233,6 +1228,7 @@ pub fn crash_details_page(view: &SettingsWindowView) -> AnyElement {
     let sent = view.sub.memo.whats_sent.get((), |_| whats_sent_pieces());
     out.push(
         virtual_list("settings:whatsSent", &view.scroll)
+            .notify_owner()
             .items_with(sent.revision, sent.items.len(), |ix| sent.items[ix].clone())
             .render(|ix, _| match sent.rows[ix] {
                 SentPiece::Title(title) => wrapped(
@@ -1492,9 +1488,13 @@ pub fn run(
         return true;
     }
     match rest {
-        "blocker:retry" => view
-            .host
-            .content_blocker_command(ContentBlockerCommand::Refresh),
+        "blocker:retry" => {
+            view.host
+                .content_blocker_command(ContentBlockerCommand::Refresh);
+            if view.sub.filters_loaded.is_none() && !view.sub.filters_busy {
+                load_user_filters(view, cx);
+            }
+        }
         "blocker:saveFilters" => save_user_filters(view, cx),
         "blocker:revertFilters" => load_user_filters(view, cx),
         "blocker:addList" => {

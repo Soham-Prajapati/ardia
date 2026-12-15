@@ -300,22 +300,19 @@ fn swap_ids(ids: &[TabId], a: &TabId, b: &TabId) -> Option<Vec<TabId>> {
     )
 }
 
-fn swap_window(w: &BrowserWindow, a: &TabId, b: &TabId) -> BrowserWindow {
-    let mut next = w.clone();
-    if let Some(ids) = swap_ids(&w.tab_ids, a, b) {
-        next.tab_ids = ids;
-    }
-    for id in next.active_tab_ids.values_mut() {
+fn swap_window(w: &mut BrowserWindow, a: &TabId, b: &TabId) {
+    for id in w
+        .tab_ids
+        .iter_mut()
+        .chain(w.active_tab_ids.values_mut())
+        .chain(w.chrome.selection.iter_mut())
+    {
         if id == a {
             *id = b.clone();
         } else if id == b {
             *id = a.clone();
         }
     }
-    if let Some(ids) = swap_ids(&w.chrome.selection, a, b) {
-        next.chrome.selection = ids;
-    }
-    next
 }
 
 fn take_shown_fields(into: &mut Tab, from: &Tab) {
@@ -367,10 +364,10 @@ fn swap_pin_page_in(next: &mut BrowserState, id: &TabId) -> Option<TabId> {
     {
         let windows = Arc::make_mut(&mut next.windows);
         if let Some(w) = windows.get_mut(&from) {
-            *w = Arc::new(swap_window(w, &a, &b));
+            swap_window(Arc::make_mut(w), &a, &b);
         }
         if !one_window && let Some(w) = windows.get_mut(&to) {
-            *w = Arc::new(swap_window(w, &a, &b));
+            swap_window(Arc::make_mut(w), &a, &b);
         }
     }
     {
@@ -383,6 +380,7 @@ fn swap_pin_page_in(next: &mut BrowserState, id: &TabId) -> Option<TabId> {
         take_shown_fields(&mut frozen, &holder);
         frozen.window_id = from.clone();
         frozen.move_to_profile(holder.profile_id.clone());
+        next.frozen_count += usize::from(!is_frozen(&copy));
         frozen.page = frozen_on(&copy, &a);
         tabs.insert(b.clone(), Arc::new(frozen));
         for t in tabs.values_mut() {
@@ -562,6 +560,7 @@ fn one_owner_per_pin(
             let current = tabs.get(&loser.id).cloned().unwrap_or(loser.clone());
             let mut frozen = (*current).clone();
             take_shown_fields(&mut frozen, &keeper);
+            view.frozen_count += usize::from(!is_frozen(&current));
             frozen.page = frozen_on(&current, &keeper.id);
             tabs.insert(loser.id.clone(), Arc::new(frozen));
             let leaning: Vec<Arc<Tab>> = tabs
@@ -593,15 +592,13 @@ pub fn settle_shared_pins(next: &BrowserState, prev: &BrowserState) -> Option<Br
     let owned = one_owner_per_pin(next, prev, rejoined);
     let s = owned.as_ref().unwrap_or(next);
     let frozen = frozen_ids(s);
-    if frozen.is_empty() {
+    let mut edited = s.frozen_count != frozen.len();
+    if frozen.is_empty() && !edited {
         return owned;
     }
     let mut out = s.clone();
-    let mut edited = false;
-    for id in &frozen {
-        let Some(t) = s.tabs.get(id).cloned() else {
-            continue;
-        };
+    out.frozen_count = frozen.len();
+    for t in frozen.iter().filter_map(|id| s.tabs.get(id).cloned()) {
         let holder = holder_of_page(Some(&t))
             .and_then(|h| s.tabs.get(h))
             .cloned();
@@ -623,21 +620,23 @@ pub fn settle_shared_pins(next: &BrowserState, prev: &BrowserState) -> Option<Br
                 }
                 Arc::make_mut(&mut out.windows).insert(w.id.clone(), Arc::new(moved));
             }
+            out.frozen_count -= 1;
             let mut asleep = (*t).clone();
             asleep.page = asleep_from(&t);
-            Arc::make_mut(&mut out.tabs).insert(id.clone(), Arc::new(asleep));
+            Arc::make_mut(&mut out.tabs).insert(t.id.clone(), Arc::new(asleep));
             edited = true;
             continue;
         }
         if !holds(s, holder.as_deref(), &t) || !shares(s, Some(&t)) {
             let shown = shown_in(s, &t) && !t.url.is_empty();
+            out.frozen_count -= 1;
             let mut freed = (*t).clone();
             freed.page = if shown {
                 woken_page(&t)
             } else {
                 asleep_from(&t)
             };
-            Arc::make_mut(&mut out.tabs).insert(id.clone(), Arc::new(freed));
+            Arc::make_mut(&mut out.tabs).insert(t.id.clone(), Arc::new(freed));
             edited = true;
             continue;
         }
@@ -646,7 +645,7 @@ pub fn settle_shared_pins(next: &BrowserState, prev: &BrowserState) -> Option<Br
         {
             let mut mirrored = (*t).clone();
             take_shown_fields(&mut mirrored, h);
-            Arc::make_mut(&mut out.tabs).insert(id.clone(), Arc::new(mirrored));
+            Arc::make_mut(&mut out.tabs).insert(t.id.clone(), Arc::new(mirrored));
             edited = true;
         }
     }

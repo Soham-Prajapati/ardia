@@ -642,6 +642,56 @@ fn screen_readers_hear_why_the_requested_browser_is_not_picked(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn a_refused_engine_offer_stays_answered_when_the_run_reports_more_progress(
+    cx: &mut TestAppContext,
+) {
+    let (host, handle) = open(cx, two_profiles());
+    click(cx, handle, "import-start");
+    click(cx, handle, "import-start");
+    let mut progress = host.import_progress().expect("a run");
+    progress.search_engine = Some(crate::host_data::EngineNotice {
+        name: "Bad".into(),
+        offered: true,
+        failure: None,
+        choice: crate::host_data::EngineChoice::Custom {
+            name: "Bad".into(),
+            keyword: "bad".into(),
+            url: "ftp://bad.example/%s".into(),
+        },
+    });
+    host.set_import_progress(Some(progress.clone()));
+    cx.run_until_parked();
+    let line = |cx: &mut TestAppContext| {
+        handle
+            .read_with(cx, |view, _| {
+                view.progress().and_then(crate::import::engine_line)
+            })
+            .expect("open")
+    };
+    let failure = Some("Ardia couldn't switch to Bad. Enter a URL that starts with http:// or https://. Check Settings › Profiles.".to_owned());
+
+    send(cx, handle, "import:useEngine");
+    assert_eq!(line(cx), failure);
+
+    progress.notes = vec!["2 archived tabs stayed in Arc.".into()];
+    host.set_import_progress(Some(progress));
+    cx.run_until_parked();
+    assert_eq!(line(cx), failure, "later progress keeps the answer");
+
+    let offered = handle
+        .read_with(cx, |view, _| {
+            view.progress()
+                .and_then(|p| p.search_engine.as_ref())
+                .is_some_and(|n| n.offered)
+        })
+        .expect("open");
+    assert!(
+        !offered,
+        "the offer button stays gone, so the failure counts once"
+    );
+}
+
+#[gpui::test]
 fn a_store_page_link_shows_its_page_is_open(cx: &mut TestAppContext) {
     let (host, handle) = open(cx, two_profiles());
     click(cx, handle, "import-start");
@@ -681,13 +731,11 @@ fn a_store_page_link_shows_its_page_is_open(cx: &mut TestAppContext) {
     );
 
     if let Some(listing) = progress.extensions.as_mut() {
-        listing
-            .store_tabs
-            .push((
-                ardia_state::ProfileId::new("work"),
-                url.into(),
-                ardia_state::TabId::from("store-tab"),
-            ));
+        listing.store_tabs.push((
+            ardia_state::ProfileId::new("work"),
+            url.into(),
+            ardia_state::TabId::from("store-tab"),
+        ));
     }
     host.set_import_progress(Some(progress));
     visual.run_until_parked();
